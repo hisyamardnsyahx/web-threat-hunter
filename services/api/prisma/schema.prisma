@@ -1,0 +1,310 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  investigator
+  analyst
+  supervisor
+  admin
+}
+
+enum InvestigationStatus {
+  draft
+  queued
+  running
+  completed
+  failed
+  stopped
+}
+
+enum SearchMode {
+  fast
+  auto
+  deep
+}
+
+enum TargetStatus {
+  discovered
+  crawling
+  crawled
+  classified
+  extracted
+  rejected
+  confirmed
+  false_positive
+  failed
+}
+
+enum AgentChannel {
+  search
+  browser
+  scrape
+  classify
+  extract
+  report
+  system
+}
+
+enum AgentEventType {
+  started
+  heartbeat
+  progress
+  navigation
+  browser_action
+  discovered
+  rejected
+  extracted
+  classified
+  screenshot_captured
+  completed
+  failed
+}
+
+enum EvidenceType {
+  phone_number
+  bank_account
+  ewallet
+  qris
+  payment_keyword
+  unknown
+}
+
+enum EvidenceStatus {
+  visible
+  hidden
+  confirmed
+  false_positive
+}
+
+enum EvidenceConfidence {
+  low
+  medium
+  high
+  critical
+}
+
+enum RiskLevel {
+  low
+  medium
+  high
+  critical
+}
+
+model User {
+  id             String          @id @default(uuid())
+  name           String
+  email          String          @unique
+  role           UserRole        @default(investigator)
+  investigations Investigation[]
+  auditLogs      AuditLog[]
+  createdAt      DateTime        @default(now()) @map("created_at")
+  updatedAt      DateTime        @updatedAt @map("updated_at")
+
+  @@map("users")
+}
+
+model Investigation {
+  id                String                 @id @default(uuid())
+  title             String
+  description       String?
+  status            InvestigationStatus    @default(draft)
+  searchMode        SearchMode             @default(auto) @map("search_mode")
+  maxResults        Int                    @default(20) @map("max_results")
+  crawlDepth        Int                    @default(1) @map("crawl_depth")
+  maxPagesPerDomain Int                    @default(5) @map("max_pages_per_domain")
+  seedUrlsJson      Json                   @default("[]") @map("seed_urls_json")
+  createdBy         String                 @map("created_by")
+  creator           User                   @relation(fields: [createdBy], references: [id])
+  keywords          InvestigationKeyword[]
+  targets           Target[]
+  agentEvents       AgentEvent[]
+  reports           Report[]
+  createdAt         DateTime               @default(now()) @map("created_at")
+  updatedAt         DateTime               @updatedAt @map("updated_at")
+
+  @@map("investigations")
+}
+
+model InvestigationKeyword {
+  id              String        @id @default(uuid())
+  investigationId String        @map("investigation_id")
+  investigation   Investigation @relation(fields: [investigationId], references: [id], onDelete: Cascade)
+  keyword         String
+  createdAt       DateTime      @default(now()) @map("created_at")
+
+  @@map("investigation_keywords")
+}
+
+model Target {
+  id              String          @id @default(uuid())
+  investigationId String          @map("investigation_id")
+  investigation   Investigation   @relation(fields: [investigationId], references: [id], onDelete: Cascade)
+  source          String
+  sourceQuery     String?         @map("source_query")
+  url             String
+  normalizedUrl   String          @map("normalized_url")
+  domain          String
+  title           String?
+  snippet         String?
+  exaScore        Float?          @map("exa_score")
+  status          TargetStatus    @default(discovered)
+  riskScore       Float           @default(0) @map("risk_score")
+  crawledPages    CrawledPage[]
+  screenshots     Screenshot[]
+  classifications Classification[]
+  evidence        PaymentEvidence[]
+  agentEvents     AgentEvent[]
+  createdAt       DateTime        @default(now()) @map("created_at")
+  updatedAt       DateTime        @updatedAt @map("updated_at")
+
+  @@index([investigationId])
+  @@index([domain])
+  @@map("targets")
+}
+
+model CrawledPage {
+  id                        String          @id @default(uuid())
+  targetId                  String          @map("target_id")
+  target                    Target          @relation(fields: [targetId], references: [id], onDelete: Cascade)
+  url                       String
+  finalUrl                  String          @map("final_url")
+  statusCode                Int?            @map("status_code")
+  title                     String?
+  metaDescription           String?         @map("meta_description")
+  visibleText               String?         @map("visible_text")
+  linksJson                 Json            @default("[]") @map("links_json")
+  buttonsJson               Json            @default("[]") @map("buttons_json")
+  formsJson                 Json            @default("[]") @map("forms_json")
+  paymentIndicatorsJson     Json            @default("[]") @map("payment_indicators_json")
+  gamblingIndicatorsJson    Json            @default("[]") @map("gambling_indicators_json")
+  screenshotId              String?         @map("screenshot_id")
+  crawlDepth                Int             @default(1) @map("crawl_depth")
+  sourceAgent               String          @map("source_agent")
+  crawledAt                 DateTime        @default(now()) @map("crawled_at")
+  screenshots               Screenshot[]
+  classifications           Classification[]
+  evidence                  PaymentEvidence[]
+  agentEvents               AgentEvent[]
+
+  @@map("crawled_pages")
+}
+
+model Screenshot {
+  id            String            @id @default(uuid())
+  targetId      String            @map("target_id")
+  target        Target            @relation(fields: [targetId], references: [id], onDelete: Cascade)
+  crawledPageId String?           @map("crawled_page_id")
+  crawledPage   CrawledPage?      @relation(fields: [crawledPageId], references: [id])
+  storageUrl    String            @map("storage_url")
+  fileHash      String            @map("file_hash")
+  width         Int?
+  height        Int?
+  capturedAt    DateTime          @default(now()) @map("captured_at")
+  evidence      PaymentEvidence[]
+
+  @@map("screenshots")
+}
+
+model Classification {
+  id                  String      @id @default(uuid())
+  targetId            String      @map("target_id")
+  target              Target      @relation(fields: [targetId], references: [id], onDelete: Cascade)
+  crawledPageId       String?     @map("crawled_page_id")
+  crawledPage         CrawledPage? @relation(fields: [crawledPageId], references: [id])
+  label               String
+  category            String
+  confidence          Float
+  riskLevel           RiskLevel   @map("risk_level")
+  reasoning           String
+  matchedKeywordsJson Json        @default("[]") @map("matched_keywords_json")
+  evidenceJson        Json        @default("[]") @map("evidence_indicators_json")
+  falsePositiveRisk   String?     @map("false_positive_risk")
+  createdAt           DateTime    @default(now()) @map("created_at")
+
+  @@map("classifications")
+}
+
+model PaymentEvidence {
+  id              String         @id @default(uuid())
+  targetId        String         @map("target_id")
+  target          Target         @relation(fields: [targetId], references: [id], onDelete: Cascade)
+  crawledPageId   String?        @map("crawled_page_id")
+  crawledPage     CrawledPage?   @relation(fields: [crawledPageId], references: [id])
+  screenshotId    String?        @map("screenshot_id")
+  screenshot      Screenshot?    @relation(fields: [screenshotId], references: [id])
+  evidenceType    EvidenceType   @map("evidence_type")
+  value           String
+  normalizedValue String         @map("normalized_value")
+  bankName        String?        @map("bank_name")
+  accountHolder   String?        @map("account_holder")
+  surroundingText String?        @map("surrounding_text")
+  confidence      EvidenceConfidence
+  status          EvidenceStatus @default(visible)
+  sourceDomain    String         @map("source_domain")
+  sourceAgent     String         @map("source_agent")
+  discoveredAt    DateTime       @default(now()) @map("discovered_at")
+  createdAt       DateTime       @default(now()) @map("created_at")
+
+  @@index([targetId])
+  @@map("payment_evidence")
+}
+
+model AgentEvent {
+  id              String          @id @default(uuid())
+  investigationId String          @map("investigation_id")
+  investigation   Investigation   @relation(fields: [investigationId], references: [id], onDelete: Cascade)
+  targetId        String?         @map("target_id")
+  target          Target?         @relation(fields: [targetId], references: [id])
+  crawledPageId   String?         @map("crawled_page_id")
+  crawledPage     CrawledPage?    @relation(fields: [crawledPageId], references: [id])
+  agentId         String          @map("agent_id")
+  agentName       String          @map("agent_name")
+  channel         AgentChannel
+  eventType       AgentEventType  @map("event_type")
+  message         String
+  metadataJson    Json            @default("{}") @map("metadata_json")
+  createdAt       DateTime        @default(now()) @map("created_at")
+
+  @@index([investigationId, createdAt])
+  @@map("agent_events")
+}
+
+model AuditLog {
+  id           String   @id @default(uuid())
+  actorId      String?  @map("actor_id")
+  actor        User?    @relation(fields: [actorId], references: [id])
+  action       String
+  entityType   String   @map("entity_type")
+  entityId     String   @map("entity_id")
+  metadataJson Json     @default("{}") @map("metadata_json")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@map("audit_logs")
+}
+
+model Report {
+  id              String        @id @default(uuid())
+  investigationId String        @map("investigation_id")
+  investigation   Investigation @relation(fields: [investigationId], references: [id], onDelete: Cascade)
+  format          String
+  storageUrl      String        @map("storage_url")
+  fileHash        String        @map("file_hash")
+  content         String?       @map("content")
+  generatedAt     DateTime      @default(now()) @map("generated_at")
+
+  @@map("reports")
+}
+
+model Setting {
+  key       String   @id
+  valueJson Json     @map("value_json")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("settings")
+}

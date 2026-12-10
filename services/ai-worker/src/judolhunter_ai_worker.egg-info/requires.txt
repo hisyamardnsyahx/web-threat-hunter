@@ -1,0 +1,5 @@
+httpx>=0.28.1
+pydantic>=2.11.4
+python-dotenv>=1.1.0
+redis>=6.1.0
+typer>=0.15.3

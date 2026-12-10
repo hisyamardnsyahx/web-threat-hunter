@@ -1,0 +1,2 @@
+[console_scripts]
+judolhunter-discovery-worker = judolhunter_discovery_worker.main:app

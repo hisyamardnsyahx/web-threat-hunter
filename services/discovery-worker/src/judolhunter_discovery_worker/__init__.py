@@ -1,0 +1,1 @@
+"""GamblingSweep discovery worker package."""

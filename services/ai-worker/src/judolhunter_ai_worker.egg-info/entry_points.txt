@@ -1,0 +1,2 @@
+[console_scripts]
+judolhunter-ai-worker = judolhunter_ai_worker.main:app

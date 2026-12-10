@@ -1,0 +1,176 @@
+name: Build and deploy VPS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: judolhunter-vps-deploy
+  cancel-in-progress: true
+
+env:
+  DEPLOY_DIR: /home/gamblingsweep/judolhunter
+  COMPOSE_FILE: docker-compose.prod.yml
+
+jobs:
+  build:
+    name: Build and push images
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: api
+            context: .
+            dockerfile: services/api/Dockerfile
+          - image: web
+            context: .
+            dockerfile: apps/web/Dockerfile
+          - image: browser-use-worker
+            context: services/browser-use-worker
+            dockerfile: services/browser-use-worker/Dockerfile
+          - image: ai-worker
+            context: services/ai-worker
+            dockerfile: services/ai-worker/Dockerfile
+          - image: discovery-worker
+            context: services/discovery-worker
+            dockerfile: services/discovery-worker/Dockerfile
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve image prefix
+        id: meta
+        shell: bash
+        run: echo "image_prefix=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build and push ${{ matrix.image }}
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.image_prefix }}/${{ matrix.image }}:${{ github.sha }}
+            ${{ steps.meta.outputs.image_prefix }}/${{ matrix.image }}:latest
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,scope=${{ matrix.image }},mode=max
+
+  deploy:
+    name: Deploy to VPS
+    runs-on: ubuntu-latest
+    needs: build
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve image prefix
+        id: meta
+        shell: bash
+        run: echo "image_prefix=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare deploy bundle
+        shell: bash
+        run: |
+          mkdir -p deploy-bundle
+          cp infra/docker/docker-compose.prod.yml deploy-bundle/${COMPOSE_FILE}
+
+      - name: Upload compose file
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          password: ${{ secrets.VPS_PASSWORD }}
+          source: deploy-bundle/${{ env.COMPOSE_FILE }}
+          target: ${{ env.DEPLOY_DIR }}
+          strip_components: 1
+          overwrite: true
+          timeout: 60s
+
+      - name: Pull and restart stack
+        uses: appleboy/ssh-action@v1.0.3
+        env:
+          IMAGE_PREFIX: ${{ steps.meta.outputs.image_prefix }}
+          IMAGE_TAG: ${{ github.sha }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ github.token }}
+          PROD_ENV_FILE: ${{ secrets.PROD_ENV_FILE }}
+          WEB_HOST_PORT: ${{ vars.WEB_HOST_PORT || '8088' }}
+          API_HOST_PORT: ${{ vars.API_HOST_PORT || '4088' }}
+          MINIO_HOST_PORT: ${{ vars.MINIO_HOST_PORT || '9088' }}
+          MINIO_CONSOLE_HOST_PORT: ${{ vars.MINIO_CONSOLE_HOST_PORT || '9089' }}
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          password: ${{ secrets.VPS_PASSWORD }}
+          timeout: 60s
+          command_timeout: 20m
+          envs: IMAGE_PREFIX,IMAGE_TAG,GHCR_USER,GHCR_TOKEN,PROD_ENV_FILE,WEB_HOST_PORT,API_HOST_PORT,MINIO_HOST_PORT,MINIO_CONSOLE_HOST_PORT
+          script: |
+            set -eu
+            cd /home/gamblingsweep/judolhunter
+
+            if ! command -v docker >/dev/null 2>&1; then
+              echo "docker is required on VPS" >&2
+              exit 1
+            fi
+
+            docker compose version >/dev/null
+
+            cat > .env <<EOF
+            ${PROD_ENV_FILE}
+            EOF
+            cat >> .env <<EOF
+            IMAGE_PREFIX=${IMAGE_PREFIX}
+            IMAGE_TAG=${IMAGE_TAG}
+            WEB_HOST_PORT=${WEB_HOST_PORT}
+            API_HOST_PORT=${API_HOST_PORT}
+            MINIO_HOST_PORT=${MINIO_HOST_PORT}
+            MINIO_CONSOLE_HOST_PORT=${MINIO_CONSOLE_HOST_PORT}
+            EOF
+
+            check_port() {
+              port="$1"
+              name="$2"
+              if docker ps --format '{{.Names}} {{.Ports}}' | grep -E "0\.0\.0\.0:${port}->|127\.0\.0\.1:${port}->|:::${port}->" | grep -v '^judolhunter-' >/dev/null; then
+                echo "Port ${port} for ${name} is already used by another container" >&2
+                docker ps --format '{{.Names}} {{.Ports}}' | grep -E "0\.0\.0\.0:${port}->|127\.0\.0\.1:${port}->|:::${port}->" >&2
+                exit 1
+              fi
+              if command -v ss >/dev/null 2>&1 && ss -ltn "sport = :${port}" | awk 'NR>1 {print}' | grep -q .; then
+                if ! docker ps --format '{{.Ports}}' | grep -E "0\.0\.0\.0:${port}->|127\.0\.0\.1:${port}->|:::${port}->" >/dev/null; then
+                  echo "Port ${port} for ${name} is already used by a host process" >&2
+                  ss -ltn "sport = :${port}" >&2
+                  exit 1
+                fi
+              fi
+            }
+
+            check_port "${WEB_HOST_PORT}" web
+            check_port "${API_HOST_PORT}" api
+            check_port "${MINIO_HOST_PORT}" minio
+            check_port "${MINIO_CONSOLE_HOST_PORT}" minio-console
+
+            echo "${GHCR_TOKEN}" | docker login ghcr.io -u "${GHCR_USER}" --password-stdin
+            docker compose --env-file .env -p judolhunter -f docker-compose.prod.yml pull
+            docker compose --env-file .env -p judolhunter -f docker-compose.prod.yml up -d --remove-orphans
+            docker image prune -f
+            docker builder prune -af --filter 'until=24h'
+            docker compose --env-file .env -p judolhunter -f docker-compose.prod.yml ps

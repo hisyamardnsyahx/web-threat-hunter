@@ -1,0 +1,31 @@
+[project]
+name = "judolhunter-ai-worker"
+version = "0.1.0"
+description = "GamblingSweep classification and evidence extraction worker"
+requires-python = ">=3.11"
+dependencies = [
+  "httpx>=0.28.1",
+  "pydantic>=2.11.4",
+  "python-dotenv>=1.1.0",
+  "redis>=6.1.0",
+  "typer>=0.15.3",
+]
+
+[project.scripts]
+judolhunter-ai-worker = "judolhunter_ai_worker.main:app"
+
+[dependency-groups]
+dev = [
+  "pytest>=8.3.5",
+  "ruff>=0.11.10",
+]
+
+[tool.uv]
+package = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
